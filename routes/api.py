@@ -1,0 +1,136 @@
+"""Public JSON endpoint for one verified fuel itinerary."""
+
+from decimal import ROUND_HALF_UP, Decimal
+from statistics import median
+
+from rest_framework import serializers
+from rest_framework.parsers import JSONParser
+from rest_framework.renderers import JSONRenderer
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from routes.models import FuelStation
+from routes.services.locations import resolve
+from routes.services.optimizer import MPG, TANK, UNIT, CoverageError, gallons
+from routes.services.routing import RoutingError
+from routes.services.verification import verified_trip
+
+
+class LocationField(serializers.Field):
+    def to_internal_value(self, data):
+        try:
+            resolve(data)
+        except ValueError as exc:
+            raise serializers.ValidationError(str(exc)) from exc
+        return data
+
+
+class TripInput(serializers.Serializer):
+    start = LocationField()
+    finish = LocationField()
+    initial_gallons = serializers.DecimalField(
+        max_digits=5, decimal_places=3, min_value=0, max_value=50, default=Decimal(50)
+    )
+    initial_price = serializers.DecimalField(
+        max_digits=8, decimal_places=5, min_value=Decimal("0.00001"), required=False
+    )
+
+    def validate(self, attrs):
+        unknown = set(self.initial_data) - set(self.fields)
+        if unknown:
+            raise serializers.ValidationError(
+                {key: "Unknown field." for key in sorted(unknown)}
+            )
+        if resolve(attrs["start"]) == resolve(attrs["finish"]):
+            raise serializers.ValidationError(
+                {"finish": "Start and finish must differ."}
+            )
+        return attrs
+
+
+def _waypoint(stop, snap):
+    c = stop.candidate
+    s = c.station
+    return {
+        "opis_id": s.pk,
+        "name": s.name,
+        "address": s.address,
+        "city": s.city,
+        "state": s.state,
+        "coordinates": [s.longitude, s.latitude],
+        "snap_miles": round(snap, 4),
+        "mile": c.mile,
+        "leg_miles": stop.leg / UNIT,
+        "price_per_gallon_usd": str(s.price_per_gallon),
+        "arrival_gallons": float(gallons(stop.arrival)),
+        "buy_gallons": float(gallons(stop.purchase)),
+        "departure_gallons": float(gallons(stop.departure)),
+        "cost_usd": str(stop.amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)),
+    }
+
+
+def itinerary(trip, price):
+    route, plan = trip.route, trip.plan
+    source = "user" if price is not None else "station_median"
+    if price is None:
+        prices = list(FuelStation.objects.values_list("price_per_gallon", flat=True))
+        price = median(prices) if prices else None
+        if price is None:
+            source = "unavailable"
+    stops = []
+    pending = 0
+    for i, s in enumerate(plan.stops):
+        pending += s.leg
+        if s.purchase:
+            item = _waypoint(s, route["snap_miles"][i])
+            item["leg_miles"] = pending / UNIT
+            stops.append(item)
+            pending = 0
+    return {
+        "summary": {
+            "distance_miles": round(route["distance_miles"], 6),
+            "base_distance_miles": round(trip.base_miles, 6),
+            "driving_seconds": route["duration_s"],
+            "fuel_stops": len(stops),
+            "initial_gallons": float(gallons(plan.initial)),
+            "purchased_gallons": float(gallons(sum(s.purchase for s in plan.stops))),
+            "consumed_gallons": float(plan.consumed_gallons),
+            "remaining_gallons": float(gallons(plan.remaining)),
+            "total_spent_usd": str(plan.spent),
+            "estimated_fuel_cost_usd": str(plan.consumed_cost(price))
+            if price
+            else None,
+            "initial_price_usd": str(price) if price else None,
+            "initial_price_source": source,
+            "mpg": MPG,
+            "range_miles": TANK // UNIT,
+            "reserve_gallons": 0,
+        },
+        "fuel_stops": stops,
+        "final_leg_miles": (plan.final_leg + pending) / UNIT,
+        "geometry": route["geometry"],
+        "attribution": route["attribution"],
+    }
+
+
+class OptimizeRoute(APIView):
+    parser_classes = [JSONParser]
+    renderer_classes = [JSONRenderer]
+
+    def post(self, request):
+        data = TripInput(data=request.data)
+        data.is_valid(raise_exception=True)
+        params = data.validated_data
+        try:
+            trip = verified_trip(
+                params["start"], params["finish"], params["initial_gallons"]
+            )
+        except CoverageError as exc:
+            return Response(
+                {"code": "insufficient_coverage", "detail": str(exc)}, status=422
+            )
+        except RoutingError as exc:
+            return Response(
+                {"code": "routing_error", "detail": str(exc)}, status=exc.status
+            )
+        return Response(itinerary(trip, params.get("initial_price")))
