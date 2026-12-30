@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ trip.start }} → {{ trip.finish }} | Fuel Route Optimizer</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+*{box-sizing:border-box}body{margin:0;color:#152943;font:15px/1.45 system-ui,sans-serif;background:#fafbfd}
+header,footer,.row{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header{background:#102740;color:white;height:60px;padding:0 24px;font-weight:700}
+header b{color:#85ebd9;margin-right:12px;font-size:22px}header small{font-weight:500;color:#d7e4ef}
+main{display:grid;grid-template-columns:390px 1fr;height:calc(100dvh - 60px)}
+aside{overflow:auto;padding:24px}h1{font-size:24px;line-height:1.22;margin:0 0 8px;overflow-wrap:anywhere}
+h2{font-size:16px;margin:24px 0 10px}small,footer,.muted{color:#50647b;font-size:13px}
+.money{background:#e1f5ef;border-radius:14px;padding:16px;margin:20px 0;color:#104f46}
+.money strong{font-size:30px;display:block;letter-spacing:-1px}.money .row{border-top:1px solid #b4dbd0;margin-top:12px;padding-top:10px}
+button{font:inherit;color:inherit;background:white;cursor:pointer;border:1px solid #d5dee7;border-radius:10px}
+.stop{display:block;width:100%;text-align:left;padding:12px;margin-bottom:9px}
+.stop:hover,.stop.active{border-color:#087c70;background:#eefbf8}
+.num,.pin{display:inline-grid;place-items:center;border-radius:50%;background:#007769;color:white;font-weight:bold;width:26px;height:26px;margin-right:7px}
+.pin{width:34px;height:34px;border:3px solid white;box-shadow:0 2px 7px #162d5066;font-size:14px}
+.end{background:#152943}.stop small{display:block;margin-top:5px}footer{margin-top:18px}
+section{position:relative;min-height:0}#map{height:100%;background:#dce6ef}
+#fit{position:absolute;top:16px;left:16px;z-index:500;padding:10px 15px;font-weight:650;box-shadow:0 2px 10px #142a4426}
+@media(max-width:760px){main{display:flex;flex-direction:column;height:auto}section{order:-1;height:46dvh}aside{overflow:visible;padding:18px}header{height:50px;padding:0 14px}header small{display:none}}
+</style>
+</head>
+<body>
+<header><span><b>↗</b>Fuel Route Optimizer</span><small>Truck route · {{ summary.mpg }} MPG · {{ summary.range_miles }} mi range</small></header>
+<main>
+<aside>
+<h1>{{ trip.start }} → {{ trip.finish }}</h1>
+<div class="muted">{{ summary.distance_miles|floatformat:1 }} mi · <span id="time"></span> driving · {{ summary.fuel_stops }} fuel stop{{ summary.fuel_stops|pluralize }}</div>
+<div class="money">
+Estimated fuel cost
+<strong>{% if summary.estimated_fuel_cost_usd %}${{ summary.estimated_fuel_cost_usd }}{% else %}Unavailable{% endif %}</strong>
+{% if summary.initial_price_usd %}Includes starting fuel used at ${{ summary.initial_price_usd|floatformat:3 }}/gal ({% if summary.initial_price_source == "user" %}your price{% else %}station median{% endif %}).{% endif %}
+<div class="row"><span>Purchases on route</span><b>${{ summary.total_spent_usd }}</b></div>
+</div>
+<div class="row"><span>Fuel consumed</span><b>{{ summary.consumed_gallons|floatformat:2 }} gal</b></div>
+<div class="row"><span>Starting fuel</span><b>{{ summary.initial_gallons|floatformat:2 }} gal</b></div>
+<h2>Refuelling plan</h2>
+{% for s in trip.fuel_stops %}
+<button class="stop" type="button">
+<span class="row"><b><span class="num">{{ forloop.counter }}</span>{{ s.city }}, {{ s.state }}</b><b>${{ s.cost_usd }}</b></span>
+<small>{{ s.name }} · {{ s.address }}</small>
+<small>Mile {{ s.mile|floatformat:1 }} · Buy {{ s.buy_gallons|floatformat:3 }} gal at ${{ s.price_per_gallon_usd|floatformat:3 }}/gal</small>
+</button>
+{% empty %}<p>Starting fuel covers this journey.</p>{% endfor %}
+<p>Final leg · {{ trip.final_leg_miles|floatformat:1 }} mi</p>
+<small>Assumes constant mileage and no reserve. Purchases are estimates. Some station locations are unavailable.</small>
+<footer>{{ trip.attribution }}</footer>
+</aside>
+<section><div id="map" aria-label="Route map"></div><button id="fit" type="button">Fit route</button></section>
+</main>
+{{ trip|json_script:"trip" }}
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+const trip = JSON.parse(document.getElementById('trip').textContent);
+const minutes = Math.round(trip.summary.driving_seconds / 60);
+document.getElementById('time').textContent = Math.floor(minutes/60)+'h '+minutes%60+'m';
+if (!window.L) {
+  document.getElementById('map').textContent = 'Map unavailable. Check your internet connection.';
+  document.getElementById('fit').hidden = true;
+} else {
+  const map = L.map('map',{zoomControl:false,zoomSnap:0.1,zoomDelta:0.5});
+  map.setView([38,-97],4);
+  L.control.zoom({position:'topright'}).addTo(map);
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{
+    maxZoom:19, attribution:'&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+  }).addTo(map);
+  L.geoJSON(trip.geometry,{color:'white',weight:9}).addTo(map);
+  const line = L.geoJSON(trip.geometry,{color:'#2456d8',weight:5}).addTo(map);
+  const bounds = line.getBounds();
+  const pins=[];
+  function pin(coords,label,title,endpoint=false) {
+    const icon=L.divIcon({className:'',iconSize:[34,34],iconAnchor:[17,17],
+      html:'<span class="pin '+(endpoint?'end':'')+'">'+label+'</span>'});
+    const point=[coords[1],coords[0]];
+    bounds.extend(point);
+    const text=document.createElement('div');
+    text.textContent=title;
+    const marker=L.marker(point,{icon,title}).addTo(map).bindPopup(text);
+    const stem=L.polyline([], {color:'#173657',weight:2,interactive:false}).addTo(map);
+    pins.push({marker,icon,stem});
+    return marker;
+  }
+  const coords=trip.geometry.coordinates;
+  pin(coords[0],'A',String(trip.start),true);
+  pin(coords[coords.length-1],'B',String(trip.finish),true);
+  const cards=document.querySelectorAll('.stop');
+  trip.fuel_stops.forEach((s,i)=>{
+    const marker=pin(s.coordinates,i+1,s.name+' · '+s.city+', '+s.state+' · '+s.buy_gallons.toFixed(3)+' gal · $'+s.cost_usd);
+    marker.on('popupopen',()=>cards[i].classList.add('active'));
+    marker.on('popupclose',()=>cards[i].classList.remove('active'));
+    cards[i].onclick=()=>{
+      if (innerWidth<=760) document.querySelector('section').scrollIntoView();
+      map.setView(marker.getLatLng(),14,{animate:false});
+      marker.openPopup();
+    };
+  });
+  // Shift the icon anchor only. The station and route coordinates stay fixed.
+  function arrange() {
+    const placed=[];
+    const size=map.getSize();
+    for (const {marker,icon,stem} of pins) {
+      const point=map.latLngToContainerPoint(marker.getLatLng());
+      let dx=0, dy=0;
+      search: for (let ring=0;ring<=8;ring++) {
+        const count=Math.max(1,ring*8);
+        for (let i=0;i<count;i++) {
+          const angle=(i/count)*2*Math.PI;
+          const x=Math.round(44*ring*Math.sin(angle));
+          const y=Math.round(-44*ring*Math.cos(angle));
+          const pos=point.add([x,y]);
+          if (ring && (pos.x<20 || pos.y<20 || pos.x>size.x-20 || pos.y>size.y-20)) continue;
+          if (placed.every(other=>other.distanceTo(pos)>=41)) {
+            dx=x;
+            dy=y;
+            break search;
+          }
+        }
+      }
+      const shifted=point.add([dx,dy]);
+      placed.push(shifted);
+      icon.options.iconAnchor=[17-dx,17-dy];
+      icon.options.popupAnchor=[dx,dy-17];
+      marker.setIcon(icon);
+      stem.setLatLngs(dx || dy ? [marker.getLatLng(),map.containerPointToLatLng(shifted)] : []);
+    }
+  }
+  function fit(){
+    map.closePopup();
+    map.invalidateSize({pan:false});
+    map.fitBounds(bounds,{paddingTopLeft:[36,76],paddingBottomRight:[36,48],maxZoom:15,animate:false});
+    arrange();
+  }
+  map.on('resize',fit);
+  document.getElementById('fit').onclick=fit;
+  fit();
+  map.on('zoomend',arrange);
+}
+</script>
+</body>
+</html>
