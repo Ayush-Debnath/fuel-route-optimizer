@@ -1,0 +1,459 @@
+{
+  "info": {
+    "name": "Fuel Route Optimizer",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://127.0.0.1:8000"
+    },
+    {
+      "key": "mapUrl",
+      "value": ""
+    }
+  ],
+  "item": [
+    {
+      "name": "01 Health",
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/api/v1/health/",
+        "header": []
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "pm.test(\"Ready\", () => pm.expect(pm.response.json().status).to.eql(\"ok\"));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "02 Chicago to Dallas",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/api/v1/routes/optimize/",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"start\": \"Chicago, IL\",\n  \"finish\": \"Dallas, TX\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "if (pm.response.code === 200) {",
+              "  const data = pm.response.json(), s = data.summary;",
+              "  const input = JSON.parse(pm.request.body.raw);",
+              "  pm.test(\"Verified geometry and map link\", () => {",
+              "    pm.expect(data.geometry.type).to.eql(\"LineString\");",
+              "    pm.expect(data.geometry.coordinates.length).to.be.above(1);",
+              "    pm.expect(data.map_url).to.include(\"/api/v1/maps/\");",
+              "  });",
+              "  pm.test(\"Fuel balance, capacity and reserve\", () => {",
+              "    pm.expect(s.reserve_gallons).to.eql(input.reserve_gallons || 0);",
+              "    pm.expect(s.fuel_stops).to.eql(data.fuel_stops.length);",
+              "    let tank = s.initial_gallons, cost = 0;",
+              "    for (const stop of data.fuel_stops) {",
+              "      pm.expect(stop.leg_miles).to.be.at.most(500);",
+              "      pm.expect(tank - stop.leg_miles / 10).to.be.closeTo(stop.arrival_gallons, 0.00001);",
+              "      pm.expect(stop.arrival_gallons).to.be.at.least(s.reserve_gallons);",
+              "      tank = stop.departure_gallons;",
+              "      pm.expect(tank).to.be.at.most(50);",
+              "      pm.expect(tank).to.be.closeTo(stop.arrival_gallons + stop.buy_gallons, 0.00001);",
+              "      cost += Number(stop.price_per_gallon_usd) * stop.buy_gallons;",
+              "    }",
+              "    pm.expect(tank - data.final_leg_miles / 10).to.be.closeTo(s.remaining_gallons, 0.00001);",
+              "    pm.expect(s.remaining_gallons).to.be.at.least(s.reserve_gallons);",
+              "    pm.expect(Number(s.total_spent_usd)).to.be.closeTo(cost, 0.00501);",
+              "  });",
+              "  pm.collectionVariables.set(\"mapUrl\",data.map_url);",
+              "}"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "03 Repeat immediately for a cache hit",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/api/v1/routes/optimize/",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"start\": \"Chicago, IL\",\n  \"finish\": \"Dallas, TX\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "if (pm.response.code === 200) {",
+              "  const data = pm.response.json(), s = data.summary;",
+              "  const input = JSON.parse(pm.request.body.raw);",
+              "  pm.test(\"Verified geometry and map link\", () => {",
+              "    pm.expect(data.geometry.type).to.eql(\"LineString\");",
+              "    pm.expect(data.geometry.coordinates.length).to.be.above(1);",
+              "    pm.expect(data.map_url).to.include(\"/api/v1/maps/\");",
+              "  });",
+              "  pm.test(\"Fuel balance, capacity and reserve\", () => {",
+              "    pm.expect(s.reserve_gallons).to.eql(input.reserve_gallons || 0);",
+              "    pm.expect(s.fuel_stops).to.eql(data.fuel_stops.length);",
+              "    let tank = s.initial_gallons, cost = 0;",
+              "    for (const stop of data.fuel_stops) {",
+              "      pm.expect(stop.leg_miles).to.be.at.most(500);",
+              "      pm.expect(tank - stop.leg_miles / 10).to.be.closeTo(stop.arrival_gallons, 0.00001);",
+              "      pm.expect(stop.arrival_gallons).to.be.at.least(s.reserve_gallons);",
+              "      tank = stop.departure_gallons;",
+              "      pm.expect(tank).to.be.at.most(50);",
+              "      pm.expect(tank).to.be.closeTo(stop.arrival_gallons + stop.buy_gallons, 0.00001);",
+              "      cost += Number(stop.price_per_gallon_usd) * stop.buy_gallons;",
+              "    }",
+              "    pm.expect(tank - data.final_leg_miles / 10).to.be.closeTo(s.remaining_gallons, 0.00001);",
+              "    pm.expect(s.remaining_gallons).to.be.at.least(s.reserve_gallons);",
+              "    pm.expect(Number(s.total_spent_usd)).to.be.closeTo(cost, 0.00501);",
+              "  });",
+              "  pm.collectionVariables.set(\"mapUrl\",data.map_url);",
+              "}",
+              "pm.test(\"Plan reused\", () => pm.expect(pm.response.headers.get(\"X-Plan-Cache\")).to.eql(\"HIT\"));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "04 Cross-country with reserve and stop penalty",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/api/v1/routes/optimize/",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"start\": \"Los Angeles, CA\",\n  \"finish\": \"New York, NY\",\n  \"reserve_gallons\": 2,\n  \"stop_penalty_usd\": 5\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "if (pm.response.code === 200) {",
+              "  const data = pm.response.json(), s = data.summary;",
+              "  const input = JSON.parse(pm.request.body.raw);",
+              "  pm.test(\"Verified geometry and map link\", () => {",
+              "    pm.expect(data.geometry.type).to.eql(\"LineString\");",
+              "    pm.expect(data.geometry.coordinates.length).to.be.above(1);",
+              "    pm.expect(data.map_url).to.include(\"/api/v1/maps/\");",
+              "  });",
+              "  pm.test(\"Fuel balance, capacity and reserve\", () => {",
+              "    pm.expect(s.reserve_gallons).to.eql(input.reserve_gallons || 0);",
+              "    pm.expect(s.fuel_stops).to.eql(data.fuel_stops.length);",
+              "    let tank = s.initial_gallons, cost = 0;",
+              "    for (const stop of data.fuel_stops) {",
+              "      pm.expect(stop.leg_miles).to.be.at.most(500);",
+              "      pm.expect(tank - stop.leg_miles / 10).to.be.closeTo(stop.arrival_gallons, 0.00001);",
+              "      pm.expect(stop.arrival_gallons).to.be.at.least(s.reserve_gallons);",
+              "      tank = stop.departure_gallons;",
+              "      pm.expect(tank).to.be.at.most(50);",
+              "      pm.expect(tank).to.be.closeTo(stop.arrival_gallons + stop.buy_gallons, 0.00001);",
+              "      cost += Number(stop.price_per_gallon_usd) * stop.buy_gallons;",
+              "    }",
+              "    pm.expect(tank - data.final_leg_miles / 10).to.be.closeTo(s.remaining_gallons, 0.00001);",
+              "    pm.expect(s.remaining_gallons).to.be.at.least(s.reserve_gallons);",
+              "    pm.expect(Number(s.total_spent_usd)).to.be.closeTo(cost, 0.00501);",
+              "  });",
+              "  pm.collectionVariables.set(\"mapUrl\",data.map_url);",
+              "}"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "05 Map HTML from latest success",
+      "request": {
+        "method": "GET",
+        "url": "{{mapUrl}}",
+        "header": []
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "pm.test(\"Map page\", () => pm.expect(pm.response.text()).to.include(\"Fit route\"));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "06 Short trip with starting price",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/api/v1/routes/optimize/",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"start\": \"Chicago, IL\",\n  \"finish\": \"Milwaukee, WI\",\n  \"initial_price\": 3.5\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "if (pm.response.code === 200) {",
+              "  const data = pm.response.json(), s = data.summary;",
+              "  const input = JSON.parse(pm.request.body.raw);",
+              "  pm.test(\"Verified geometry and map link\", () => {",
+              "    pm.expect(data.geometry.type).to.eql(\"LineString\");",
+              "    pm.expect(data.geometry.coordinates.length).to.be.above(1);",
+              "    pm.expect(data.map_url).to.include(\"/api/v1/maps/\");",
+              "  });",
+              "  pm.test(\"Fuel balance, capacity and reserve\", () => {",
+              "    pm.expect(s.reserve_gallons).to.eql(input.reserve_gallons || 0);",
+              "    pm.expect(s.fuel_stops).to.eql(data.fuel_stops.length);",
+              "    let tank = s.initial_gallons, cost = 0;",
+              "    for (const stop of data.fuel_stops) {",
+              "      pm.expect(stop.leg_miles).to.be.at.most(500);",
+              "      pm.expect(tank - stop.leg_miles / 10).to.be.closeTo(stop.arrival_gallons, 0.00001);",
+              "      pm.expect(stop.arrival_gallons).to.be.at.least(s.reserve_gallons);",
+              "      tank = stop.departure_gallons;",
+              "      pm.expect(tank).to.be.at.most(50);",
+              "      pm.expect(tank).to.be.closeTo(stop.arrival_gallons + stop.buy_gallons, 0.00001);",
+              "      cost += Number(stop.price_per_gallon_usd) * stop.buy_gallons;",
+              "    }",
+              "    pm.expect(tank - data.final_leg_miles / 10).to.be.closeTo(s.remaining_gallons, 0.00001);",
+              "    pm.expect(s.remaining_gallons).to.be.at.least(s.reserve_gallons);",
+              "    pm.expect(Number(s.total_spent_usd)).to.be.closeTo(cost, 0.00501);",
+              "  });",
+              "  pm.collectionVariables.set(\"mapUrl\",data.map_url);",
+              "}",
+              "pm.test(\"No purchases\", () => pm.expect(pm.response.json().summary.total_spent_usd).to.eql(\"0.00\"));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "07 Longitude and latitude",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/api/v1/routes/optimize/",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"start\": [\n    -87.63,\n    41.88\n  ],\n  \"finish\": [\n    -96.797,\n    32.777\n  ]\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "if (pm.response.code === 200) {",
+              "  const data = pm.response.json(), s = data.summary;",
+              "  const input = JSON.parse(pm.request.body.raw);",
+              "  pm.test(\"Verified geometry and map link\", () => {",
+              "    pm.expect(data.geometry.type).to.eql(\"LineString\");",
+              "    pm.expect(data.geometry.coordinates.length).to.be.above(1);",
+              "    pm.expect(data.map_url).to.include(\"/api/v1/maps/\");",
+              "  });",
+              "  pm.test(\"Fuel balance, capacity and reserve\", () => {",
+              "    pm.expect(s.reserve_gallons).to.eql(input.reserve_gallons || 0);",
+              "    pm.expect(s.fuel_stops).to.eql(data.fuel_stops.length);",
+              "    let tank = s.initial_gallons, cost = 0;",
+              "    for (const stop of data.fuel_stops) {",
+              "      pm.expect(stop.leg_miles).to.be.at.most(500);",
+              "      pm.expect(tank - stop.leg_miles / 10).to.be.closeTo(stop.arrival_gallons, 0.00001);",
+              "      pm.expect(stop.arrival_gallons).to.be.at.least(s.reserve_gallons);",
+              "      tank = stop.departure_gallons;",
+              "      pm.expect(tank).to.be.at.most(50);",
+              "      pm.expect(tank).to.be.closeTo(stop.arrival_gallons + stop.buy_gallons, 0.00001);",
+              "      cost += Number(stop.price_per_gallon_usd) * stop.buy_gallons;",
+              "    }",
+              "    pm.expect(tank - data.final_leg_miles / 10).to.be.closeTo(s.remaining_gallons, 0.00001);",
+              "    pm.expect(s.remaining_gallons).to.be.at.least(s.reserve_gallons);",
+              "    pm.expect(Number(s.total_spent_usd)).to.be.closeTo(cost, 0.00501);",
+              "  });",
+              "  pm.collectionVariables.set(\"mapUrl\",data.map_url);",
+              "}"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "08 Reject Canadian origin",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/api/v1/routes/optimize/",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"start\": \"Toronto, ON\",\n  \"finish\": \"Dallas, TX\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 400\", () => pm.response.to.have.status(400));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "09 Reject impossible reserve",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/api/v1/routes/optimize/",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"start\": \"Chicago, IL\",\n  \"finish\": \"Dallas, TX\",\n  \"initial_gallons\": 1,\n  \"reserve_gallons\": 2\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 400\", () => pm.response.to.have.status(400));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "10 Reject identical endpoints",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/api/v1/routes/optimize/",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"start\": \"Chicago, IL\",\n  \"finish\": \"Chicago, IL\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 400\", () => pm.response.to.have.status(400));"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
