@@ -22,13 +22,15 @@ def revision():
 def plan_key(params, version):
     price = params.get("initial_price")
     values = [
+        str(params["reserve_gallons"].normalize()),
+        str(params["stop_penalty_usd"].normalize()),
         resolve(params["start"]),
         resolve(params["finish"]),
         str(params["initial_gallons"].normalize()),
         str(price.normalize()) if price else None,
     ]
     digest = sha256(json.dumps(values).encode()).hexdigest()
-    return f"itinerary:v1:{version}:{digest}"
+    return f"itinerary:v2:{version}:{digest}"
 
 
 def station_median(version):

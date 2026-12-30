@@ -22,6 +22,15 @@ class VerifiedTrip:
     plan: Plan
     base_miles: float
     projected_spent: Decimal
+    recovered: bool = False
+
+
+class LegError(CoverageError):
+    def __init__(self, index, leg, available):
+        self.index = index
+        super().__init__(
+            f"Routed leg {index + 1} requires {leg / UNIT:.4f} miles with {available / UNIT:.4f} usable."
+        )
 
 
 def recalculate(projected, miles):
@@ -34,15 +43,13 @@ def recalculate(projected, miles):
     stops = []
     position = 0
     for i, leg in enumerate(legs):
-        if leg > fuel:
-            raise CoverageError(
-                f"Routed leg {i + 1} requires {leg / UNIT:.4f} miles but only {fuel / UNIT:.4f} miles are available."
-            )
+        if leg > fuel - projected.reserve:
+            raise LegError(i, leg, fuel - projected.reserve)
         fuel -= leg
         position += leg
         if i == len(sites):
             break
-        target = 0
+        target = projected.reserve
         for j in range(i + 1, len(legs)):
             target += legs[j]
             if (
@@ -55,22 +62,47 @@ def recalculate(projected, miles):
         waypoint = replace(sites[i], mile=position / UNIT, offset_miles=0)
         stops.append(Stop(waypoint, leg, fuel, buy))
         fuel += buy
-    return Plan(tuple(stops), legs[-1], fuel, projected.initial)
+    return Plan(tuple(stops), legs[-1], fuel, projected.initial, projected.reserve)
 
 
-def verified_trip(start, finish, initial_gallons=50, radius_miles=2):
+def verified_trip(
+    start,
+    finish,
+    initial_gallons=50,
+    radius_miles=2,
+    *,
+    reserve_gallons=0,
+    stop_penalty_usd=0,
+):
     base = get_route(start, finish)
     distance = base["distance_miles"]
+    usable = (Decimal(str(initial_gallons)) - Decimal(str(reserve_gallons))) * 10
     sites = (
-        [] if distance <= initial_gallons * 10 else find_candidates(base, radius_miles)
+        [] if Decimal(str(distance)) <= usable else find_candidates(base, radius_miles)
     )
-    estimate = optimize(sites, distance, initial_gallons)
-    if not estimate.stops:
-        return VerifiedTrip(base, estimate, distance, estimate.spent)
-    via = [
-        (s.candidate.station.longitude, s.candidate.station.latitude)
-        for s in estimate.stops
-    ]
-    route = get_route(start, finish, via=via)
-    plan = recalculate(estimate, route["legs_miles"])
-    return VerifiedTrip(route, plan, distance, estimate.spent)
+    blocked = None
+    for attempt in range(2):
+        estimate = optimize(
+            sites,
+            distance,
+            initial_gallons,
+            reserve_gallons=reserve_gallons,
+            stop_penalty_usd=stop_penalty_usd,
+            blocked_leg=blocked,
+        )
+        if not estimate.stops:
+            return VerifiedTrip(base, estimate, distance, estimate.spent)
+        visits = [s.candidate for s in estimate.stops]
+        via = [(c.station.longitude, c.station.latitude) for c in visits]
+        route = get_route(start, finish, via=via)
+        try:
+            plan = recalculate(estimate, route["legs_miles"])
+        except LegError as exc:
+            if attempt:
+                raise
+            # Exclude the failed transition, allowing either station in another pairing.
+            chain = [None, *visits, None]
+            blocked = (chain[exc.index], chain[exc.index + 1])
+            continue
+        return VerifiedTrip(route, plan, distance, estimate.spent, bool(attempt))
+    raise CoverageError("No verified itinerary.")

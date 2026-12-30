@@ -37,7 +37,22 @@ class TripInput(serializers.Serializer):
         max_digits=8, decimal_places=5, min_value=Decimal("0.00001"), required=False
     )
 
+    reserve_gallons = serializers.DecimalField(
+        max_digits=5,
+        decimal_places=3,
+        min_value=0,
+        max_value=Decimal("49.999"),
+        default=Decimal(0),
+    )
+    stop_penalty_usd = serializers.DecimalField(
+        max_digits=8, decimal_places=2, min_value=0, default=Decimal(0)
+    )
+
     def validate(self, attrs):
+        if attrs["reserve_gallons"] > attrs["initial_gallons"]:
+            raise serializers.ValidationError(
+                {"reserve_gallons": "Reserve exceeds starting fuel."}
+            )
         unknown = set(self.initial_data) - set(self.fields)
         if unknown:
             raise serializers.ValidationError(
@@ -105,7 +120,8 @@ def itinerary(trip, price, version):
             "initial_price_source": source,
             "mpg": MPG,
             "range_miles": TANK // UNIT,
-            "reserve_gallons": 0,
+            "reserve_gallons": float(gallons(plan.reserve)),
+            "recovered": trip.recovered,
         },
         "fuel_stops": stops,
         "final_leg_miles": (plan.final_leg + pending) / UNIT,
@@ -129,7 +145,11 @@ class OptimizeRoute(APIView):
         if not hit:
             try:
                 trip = verified_trip(
-                    params["start"], params["finish"], params["initial_gallons"]
+                    params["start"],
+                    params["finish"],
+                    params["initial_gallons"],
+                    reserve_gallons=params["reserve_gallons"],
+                    stop_penalty_usd=params["stop_penalty_usd"],
                 )
             except CoverageError as exc:
                 return Response(
@@ -140,6 +160,9 @@ class OptimizeRoute(APIView):
                     {"code": "routing_error", "detail": str(exc)}, status=exc.status
                 )
             result = itinerary(trip, params.get("initial_price"), version)
+            result["summary"]["stop_penalty_usd"] = format(
+                params["stop_penalty_usd"], ".2f"
+            )
             result = JSONRenderer().render(result)
             cache.set(key, result, timeout=PLAN_TTL)
         url = save_map(request, result, params["start"], params["finish"])

@@ -41,6 +41,7 @@ Estimated fuel cost
 <div class="row"><span>Fuel consumed</span><b>{{ summary.consumed_gallons|floatformat:2 }} gal</b></div>
 <div class="row"><span>Starting fuel</span><b>{{ summary.initial_gallons|floatformat:2 }} gal</b></div>
 <h2>Refuelling plan</h2>
+{% if summary.stop_penalty_usd and summary.stop_penalty_usd != "0.00" %}<p class="muted">Station selection includes a ${{ summary.stop_penalty_usd }} preference per stop. Fuel totals exclude this amount.</p>{% endif %}
 {% for s in trip.fuel_stops %}
 <button class="stop" type="button">
 <span class="row"><b><span class="num">{{ forloop.counter }}</span>{{ s.city }}, {{ s.state }}</b><b>${{ s.cost_usd }}</b></span>
@@ -49,7 +50,7 @@ Estimated fuel cost
 </button>
 {% empty %}<p>Starting fuel covers this journey.</p>{% endfor %}
 <p>Final leg · {{ trip.final_leg_miles|floatformat:1 }} mi</p>
-<small>Assumes constant mileage and no reserve. Purchases are estimates. Some station locations are unavailable.</small>
+<small>Assumes constant mileage and a {{ summary.reserve_gallons }} gal reserve. Purchases are estimates. Some station locations are unavailable.</small>
 <footer>{{ trip.attribution }}</footer>
 </aside>
 <section><div id="map" aria-label="Route map"></div><button id="fit" type="button">Fit route</button></section>
