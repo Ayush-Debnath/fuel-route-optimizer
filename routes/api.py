@@ -9,6 +9,7 @@ from rest_framework.renderers import JSONRenderer
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from routes.maps import MAP_TTL, save_map
 from routes.models import FuelStation
 from routes.services.locations import resolve
 from routes.services.optimizer import MPG, TANK, UNIT, CoverageError, gallons
@@ -133,4 +134,7 @@ class OptimizeRoute(APIView):
             return Response(
                 {"code": "routing_error", "detail": str(exc)}, status=exc.status
             )
-        return Response(itinerary(trip, params.get("initial_price")))
+        result = itinerary(trip, params.get("initial_price"))
+        result["map_url"] = save_map(request, result, params["start"], params["finish"])
+        result["map_ttl_seconds"] = MAP_TTL
+        return Response(result)
