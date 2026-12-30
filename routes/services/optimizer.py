@@ -52,6 +52,7 @@ class Plan:
     final_leg: int
     remaining: int
     initial: int
+    reserve: int = 0
 
     @property
     def consumed_gallons(self):
@@ -64,11 +65,11 @@ class Plan:
         )
 
     def consumed_cost(self, initial_price):
-        """FIFO valuation, assuming the supplied price for fuel on board."""
+        """Value consumed fuel excluding protected inventory, assuming the supplied price for fuel on board."""
         price = Decimal(str(initial_price))
         if not price.is_finite() or price <= 0:
             raise ValueError("Starting price must be positive.")
-        used = min(gallons(self.initial), self.consumed_gallons)
+        used = min(gallons(self.initial - self.reserve), self.consumed_gallons)
         return (
             used * price + sum((s.amount for s in self.stops), Decimal(0))
         ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
@@ -82,11 +83,19 @@ class _State:
     stop: Stop | None
 
 
-def optimize(candidates, total_miles, initial_gallons=50):
-    """Minimize unrounded cash spent, breaking ties by number of purchases.
+def optimize(
+    candidates,
+    total_miles,
+    initial_gallons=50,
+    *,
+    reserve_gallons=0,
+    stop_penalty_usd=0,
+    blocked_leg=None,
+):
+    """Minimize purchase cost plus stop penalties, breaking ties by number of purchases.
 
     Between consecutive positive purchases, either depart full or arrive
-    empty. Otherwise shift fuel to the cheaper stop until a bound is hit
+    at reserve. Otherwise shift fuel to the cheaper stop until a bound is hit
     or a purchase disappears. Skipping a stop also saves its detour.
     Keep only the cheapest history for each (station, arrival fuel).
     """
@@ -94,8 +103,19 @@ def optimize(candidates, total_miles, initial_gallons=50):
     if total <= 0 or not isfinite(initial_gallons) or not 0 <= initial_gallons <= 50:
         raise ValueError("Expected positive distance and 0 to 50 starting gallons.")
     initial = _units(Decimal(str(initial_gallons)) * MPG)
-    if total <= initial:
-        return Plan((), total, initial - total, initial)
+    if (
+        not isfinite(reserve_gallons)
+        or not 0 <= reserve_gallons <= initial_gallons
+        or reserve_gallons >= 50
+    ):
+        raise ValueError("Reserve must be below capacity and within starting fuel.")
+    reserve = _units(Decimal(str(reserve_gallons)) * MPG)
+    penalty = Decimal(str(stop_penalty_usd))
+    if not penalty.is_finite() or penalty < 0:
+        raise ValueError("Invalid stop penalty.")
+    fee = int(penalty * MPG * UNIT * PRICE)
+    if total <= initial - reserve:
+        return Plan((), total, initial - total, initial, reserve)
     sites = sorted(candidates, key=lambda c: (c.mile, c.station.pk))
     positions = [_units(c.mile) for c in sites]
     offsets = [_units(c.offset_miles) for c in sites]
@@ -108,7 +128,7 @@ def optimize(candidates, total_miles, initial_gallons=50):
     states = [{} for _ in positions]
     for i in range(len(sites)):
         fuel = initial - positions[i] - offsets[i]
-        if fuel >= 0:
+        if fuel >= reserve and (None, sites[i]) != blocked_leg:
             states[i][fuel] = _State(0, 0, None, None)
 
     for i, site in enumerate(sites):
@@ -116,19 +136,22 @@ def optimize(candidates, total_miles, initial_gallons=50):
             continue
         for j in range(i + 1, len(positions)):
             base = positions[j] - positions[i] + offsets[i]
-            if base > TANK:
+            if base > TANK - reserve:
                 break
             leg = base + offsets[j]
-            if leg > TANK:
+            if (
+                leg > TANK - reserve
+                or (site, sites[j] if j < len(sites) else None) == blocked_leg
+            ):
                 continue
-            target = TANK if prices[i] < prices[j] else leg
+            target = TANK if prices[i] < prices[j] else leg + reserve
             left = target - leg
             best = states[j].get(left)
             for fuel, history in states[i].items():
                 buy = target - fuel
                 if buy <= 0:
                     continue
-                cost = history.cost + buy * prices[i]
+                cost = history.cost + buy * prices[i] + fee
                 if best and (best.cost, best.count) <= (cost, history.count + 1):
                     continue
                 incoming = (
@@ -141,7 +164,7 @@ def optimize(candidates, total_miles, initial_gallons=50):
                 )
                 states[j][left] = best
 
-    state = states[-1].get(0)
+    state = states[-1].get(reserve)
     if state is None:
         raise CoverageError(
             "No feasible fuel plan within the selected corridor and starting range."
@@ -150,4 +173,6 @@ def optimize(candidates, total_miles, initial_gallons=50):
     while state.stop is not None:
         stops.append(state.stop)
         state = state.previous
-    return Plan(tuple(reversed(stops)), stops[0].departure, 0, initial)
+    return Plan(
+        tuple(reversed(stops)), stops[0].departure - reserve, reserve, initial, reserve
+    )

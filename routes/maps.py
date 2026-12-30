@@ -1,5 +1,6 @@
 """Short-lived map snapshots in Django's configured cache."""
 
+import json
 from uuid import uuid4
 
 from django.core.cache import cache
@@ -14,7 +15,7 @@ MAP_TTL = 3600
 
 def save_map(request, result, start, finish):
     token = uuid4()
-    cache.set(f"map:{token}", dict(result, start=start, finish=finish), timeout=MAP_TTL)
+    cache.set(f"map:{token}", (result, start, finish), timeout=MAP_TTL)
     path = reverse("routes:route-map", kwargs={"token": token})
     return request.build_absolute_uri(path)
 
@@ -29,6 +30,10 @@ def route_map(request, token):
             status=404,
             content_type="text/plain",
         )
+    if isinstance(trip, tuple):
+        payload, start, finish = trip
+        trip = json.loads(payload)
+        trip.update(start=start, finish=finish)
     response = render(
         request, "routes/map.html", {"trip": trip, "summary": trip["summary"]}
     )
