@@ -1,4 +1,4 @@
-"""One directions request per uncached pair. Distances remain in meters."""
+"""One directions request per uncached itinerary. Distances remain in meters."""
 
 import json
 import math
@@ -61,14 +61,49 @@ def _parse(payload):
     }
 
 
-def get_route(start, finish):
+def _legs(payload, result, via):
+    from routes.services.spatial import _distance
+
+    try:
+        props = payload["features"][0]["properties"]
+        segments = props["segments"]
+        marks = props["way_points"]
+        points = result["geometry"]["coordinates"]
+        if len(segments) != len(via) + 1 or len(marks) != len(via) + 2:
+            raise ValueError
+        if (
+            any(type(i) is not int for i in marks)
+            or marks[0] != 0
+            or marks[-1] != len(points) - 1
+            or marks != sorted(marks)
+        ):
+            raise ValueError
+        meters = [s["distance"] for s in segments]
+        if any(
+            type(d) not in (float, int) or not math.isfinite(d) or d < 0 for d in meters
+        ):
+            raise ValueError
+        if abs(sum(meters) - result["distance_m"]) > 0.1 * (len(meters) + 1):
+            raise ValueError
+        snaps = [_distance(p, points[i]) for p, i in zip(via, marks[1:-1], strict=True)]
+        if any(d > 0.25 for d in snaps):
+            raise RoutingError(
+                "Station snapped more than a quarter mile from its coordinates.", 422
+            )
+        result["snap_miles"] = snaps
+        result["legs_miles"] = [m / METERS_PER_MILE for m in meters]
+    except (KeyError, IndexError, TypeError, ValueError, OverflowError) as exc:
+        raise RoutingError("Missing or inconsistent waypoint leg data.") from exc
+
+
+def get_route(start, finish, *, via=()):
     origin, destination = resolve(start), resolve(finish)
     if origin == destination:
         raise ValueError("Start and finish must differ.")
     body = {
-        "coordinates": [list(origin), list(destination)],
+        "coordinates": [list(origin), *[list(p) for p in via], list(destination)],
         "units": "m",
-        "instructions": False,
+        "instructions": bool(via),
         "elevation": False,
     }
     token = sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
@@ -100,7 +135,10 @@ def get_route(start, finish):
     if response.status_code != 200:
         raise RoutingError(f"Directions provider returned HTTP {response.status_code}.")
     try:
-        result = _parse(response.json())
+        payload = response.json()
+        result = _parse(payload)
+        if via:
+            _legs(payload, result, via)
     except ValueError:
         raise RoutingError("Directions provider returned invalid JSON.") from None
     cache.set(key, result, timeout=3600)
