@@ -221,3 +221,21 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Fuel Route Optimizer
+.env
+.env.*
+!.env.example
+
+/data/*
+!/data/.gitkeep
+
+db.sqlite3
+db.sqlite3-journal
+*.sqlite3
+
+.venv/
+.ruff_cache/
+.pytest_cache/
+.coverage
+htmlcov/
